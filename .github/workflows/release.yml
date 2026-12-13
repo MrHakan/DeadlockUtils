@@ -1,15 +1,23 @@
 name: Release
+run-name: ${{ inputs.update && format('Release for Deadlock build {0}', inputs.update) || github.event.head_commit.message || 'Release' }}
 
-# Every push to main makes a new release, and so does the Game update workflow after a Deadlock update.
+# Every push to main makes a new release from the committed game layouts (mod/vendor), like
+# tools/empacotar.ps1 does by hand. After a Deadlock update, the Game update workflow starts this one
+# with "update" set: it fetches the new layouts first (-AtualizarHud). If a patch in mod/jogo no longer
+# fits the new layouts, the build stops there and nothing is released.
+#
 # GitHub's runners don't have Deadlock, so .github/scripts/game_files.py builds a stand-in for the install:
 # steam.inf from GameTracking-Deadlock, hero and item names from deadlock-api.com, and the compiled-file
-# headers that build-mod.ps1 copies, taken from the latest release's VPKs. The game layouts come from
-# GameTracking-Deadlock through -AtualizarHud, like a local update.
+# headers that build-mod.ps1 copies, taken from the latest release's VPKs.
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**.md", "LICENSE"]
+    paths-ignore: [".github/**", "docs/**", "**.md", "LICENSE"]
   workflow_dispatch:
+    inputs:
+      update:
+        description: "Live Deadlock build: fetch the current game layouts first (-AtualizarHud)"
+        required: false
 
 permissions:
   contents: write
@@ -56,10 +64,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "last=$last" >> "$GITHUB_OUTPUT"
 
+      - name: Fetch the current game layouts
+        if: inputs.update
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-mod.ps1 -Jogo dist/game -AtualizarHud
+
       - name: Build
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-mod.ps1 -Jogo dist/game -AtualizarHud
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/empacotar.ps1 -Jogo dist/game
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/empacotar.ps1 -Jogo dist/game
 
       - name: Publish
         env:
@@ -67,7 +77,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           LAST: ${{ steps.version.outputs.last }}
         run: |
-          game=$(sed -n 's/^ClientVersion=\([0-9]*\).*/\1/p' dist/game/game/citadel/steam.inf)
+          game=$(tr -dc '0-9' < mod/vendor/hud.versao.txt)
           if [ -z "$LAST" ]; then
             changes="- First release."
           else

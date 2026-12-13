@@ -1,8 +1,10 @@
 name: Game update
 
 # Once a day: when Deadlock's client build is newer than the one in the latest release, start the
-# Release workflow. The mod ships its own copy of hud.xml and other game layouts, so a release built
-# for an older game build can break the HUD, and releases have to follow game updates.
+# Release workflow with the current game layouts. The mod ships its own copy of hud.xml and other game
+# layouts, so a release built for an older game build can break the HUD. Each game build is tried once:
+# if the patches in mod/jogo no longer fit, that Release run fails and the next try waits for a fix
+# pushed to main (which releases on its own) or for the next game build.
 on:
   schedule:
     - cron: "41 6 * * *"
@@ -26,6 +28,12 @@ jobs:
           released=$(gh release view --json name --jq .name 2>/dev/null | sed -n 's/.*Deadlock build \([0-9]*\)$/\1/p')
           echo "Live build ${live:-unknown}, released build ${released:-none}"
           [[ "$live" =~ ^[0-9]+$ ]] || { echo "::error::Could not read the live game build"; exit 1; }
-          if [ "$live" -gt "${released:-0}" ]; then
-            gh workflow run release.yml --ref main
+          if [ "$live" -le "${released:-0}" ]; then
+            exit 0
+          fi
+          if gh run list --workflow release.yml --limit 30 --json displayTitle --jq '.[].displayTitle' \
+              | grep -qx "Release for Deadlock build $live"; then
+            echo "Already tried build $live."
+          else
+            gh workflow run release.yml --ref main -f update="$live"
           fi
