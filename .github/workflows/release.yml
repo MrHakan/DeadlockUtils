@@ -32,6 +32,9 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Keep LF line endings # the layouts and styles go into the VPK as they are in git
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # tags, for the next version and the change list
