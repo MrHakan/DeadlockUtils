@@ -1,0 +1,84 @@
+name: Release
+
+# Every push to main makes a new release, and so does the Game update workflow after a Deadlock update.
+# GitHub's runners don't have Deadlock, so .github/scripts/game_files.py builds a stand-in for the install:
+# steam.inf from GameTracking-Deadlock, hero and item names from deadlock-api.com, and the compiled-file
+# headers that build-mod.ps1 copies, taken from the latest release's VPKs. The game layouts come from
+# GameTracking-Deadlock through -AtualizarHud, like a local update.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", "LICENSE"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the next version and the change list
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Make the game files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'pak4?_dir.vpk' --dir dist/last
+          python .github/scripts/game_files.py dist/last dist/game
+          powershell -NoProfile -Command "Add-Type -Path tools/Vpk.cs, tools/S2Resource.cs; [Vpk]::Pack('dist/game/templates', 'dist/game/game/citadel/pak01_dir.vpk')"
+
+      - name: Pick the version
+        id: version
+        run: |
+          code=$(sed -n 's/^\$VersaoMod = "\([0-9.]*\)".*/\1/p' tools/build-mod.ps1)
+          last=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          # The version in build-mod.ps1 when it is newer than the last release, else the next patch.
+          if [ -z "$last" ] || [ "$(printf '%s\n' "${last#v}" "$code" | sort -V | tail -n 1)" != "${last#v}" ]; then
+            version=$code
+          else
+            version=$(echo "${last#v}" | awk -F. '{ printf "%s.%s.%d", $1, $2, $3 + 1 }')
+          fi
+          sed -i "s/^\$VersaoMod = \"[0-9.]*\"/\$VersaoMod = \"$version\"/" tools/build-mod.ps1
+          echo "Version $version (build-mod.ps1 has $code, last release ${last:-none})"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-mod.ps1 -Jogo dist/game -AtualizarHud
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/empacotar.ps1 -Jogo dist/game
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LAST: ${{ steps.version.outputs.last }}
+        run: |
+          game=$(sed -n 's/^ClientVersion=\([0-9]*\).*/\1/p' dist/game/game/citadel/steam.inf)
+          if [ -z "$LAST" ]; then
+            changes="- First release."
+          else
+            changes=$(git log --no-merges --format='- %s' "$LAST..HEAD")
+          fi
+          {
+            echo "Built for Deadlock build $game."
+            echo
+            echo "${changes:-No code changes, just a rebuild for the new game build.}"
+          } > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" \
+            --title "Deadlock Utils $VERSION · Deadlock build $game" --notes-file notes.md \
+            "dist/DeadlockUtils-v$VERSION.zip" "dist/DeadlockUtils-QOL-Addon-v$VERSION.zip" \
+            "dist/DeadlockUtils-v$VERSION/pak42_dir.vpk" "dist/DeadlockUtils-QOL-Addon-v$VERSION/pak43_dir.vpk"
